@@ -72,9 +72,15 @@ export function __resetFetchTestHooks(): void {
   fetchImpl = fetch;
 }
 
+async function discardResponseBody(response: Response): Promise<void> {
+  // Prefer cancel so oversized/redirect bodies are never buffered into memory.
+  await response.body?.cancel();
+}
+
 async function readBodyCapped(response: Response, maxBytes: number): Promise<Buffer> {
   const contentLength = Number(response.headers.get('content-length'));
   if (Number.isFinite(contentLength) && contentLength > maxBytes) {
+    await discardResponseBody(response);
     throw new FetchError(`Response Content-Length ${contentLength} exceeds ${maxBytes} bytes`, response.status, 'too_large');
   }
 
@@ -135,12 +141,8 @@ export async function fetchAllowlisted(
       });
 
       if (REDIRECT_STATUSES.has(response.status)) {
-        // Discard any redirect body so sockets stay clean.
-        try {
-          await response.arrayBuffer();
-        } catch {
-          /* ignore */
-        }
+        // Cancel rather than buffering — redirect bodies can be large and are unused.
+        await discardResponseBody(response);
         if (hop >= MAX_REDIRECTS) {
           throw new FetchError(`Too many redirects (max ${MAX_REDIRECTS})`, response.status, 'redirect');
         }
@@ -150,9 +152,6 @@ export async function fetchAllowlisted(
         }
         // Validate BEFORE the next request — never follow off-allowlist hops.
         currentUrl = assertAllowedUrl(location, currentUrl);
-        if (response.status === 303 && method === 'HEAD') {
-          // Keep HEAD for HEAD; 303 typically switches POST→GET, irrelevant here.
-        }
         continue;
       }
 
@@ -160,10 +159,12 @@ export async function fetchAllowlisted(
       const lastModified = response.headers.get('last-modified') ?? undefined;
 
       if (response.status === 304) {
+        await discardResponseBody(response);
         return { status: 304, body: Buffer.alloc(0), etag, lastModified, notModified: true };
       }
 
       if (!response.ok) {
+        await discardResponseBody(response);
         throw new FetchError(
           `HTTP ${response.status} for ${currentUrl.hostname}${currentUrl.pathname}`,
           response.status,
