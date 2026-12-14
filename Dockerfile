@@ -1,5 +1,6 @@
 # Multi-stage build for efficient container size
-FROM node:26-alpine AS builder
+# Digest pin for node:26-alpine (multi-arch index, resolved 2026-12-14).
+FROM node:26-alpine@sha256:86e5f875d14818ce8131f24a3e8936c20694140045b8f03b645e60534852424e AS builder
 
 ARG VERSION="unknown"
 ARG COMMIT_SHA="unknown"
@@ -14,7 +15,7 @@ COPY . .
 RUN npm run build
 RUN npm prune --omit=dev
 
-FROM node:26-alpine AS production
+FROM node:26-alpine@sha256:86e5f875d14818ce8131f24a3e8936c20694140045b8f03b645e60534852424e AS production
 
 RUN apk -U upgrade --no-cache
 

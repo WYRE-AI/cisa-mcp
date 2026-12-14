@@ -8,7 +8,7 @@ import {
   searchKev,
 } from '../sources/kev.js';
 import type { CallToolResult, Tool } from './types.js';
-import { CveIdSchema, parseOrError, READ_ONLY_ANNOTATIONS, textResult } from './shared.js';
+import { CveIdSchema, errorResult, parseOrError, READ_ONLY_ANNOTATIONS, textResult } from './shared.js';
 
 const IsoDateSchema = z
   .string()
@@ -147,7 +147,7 @@ export async function handleKevTool(name: string, args: Record<string, unknown>)
       const parsed = parseOrError(GetSchema, args);
       if (!parsed.ok) return parsed.result;
       const entry = getKevEntry(parsed.data.cveId);
-      if (!entry) return textResult({ cveId: parsed.data.cveId, found: false });
+      if (!entry) return errorResult(`CVE ${parsed.data.cveId} is not in the CISA KEV catalog`);
       return textResult({ found: true, entry });
     }
     case 'cisa_kev_search': {

@@ -101,6 +101,13 @@ export function isOverdue(dueDate: string, today = utcToday()): boolean {
   return dueDate < today;
 }
 
+/** Normalize `79` → `CWE-79`; exact id match only (no substring). */
+export function normalizeCweId(input: string): string {
+  const trimmed = input.trim().toUpperCase();
+  if (/^\d+$/.test(trimmed)) return `CWE-${trimmed}`;
+  return trimmed;
+}
+
 function buildIndex(catalog: KevCatalog, meta: Omit<KevIndex, 'byCve' | 'entries' | 'count'>): KevIndex {
   const byCve = new Map<string, KevEntry>();
   const entries: KevEntry[] = [];
@@ -336,12 +343,12 @@ export function searchKev(params: KevSearchParams): {
   const q = params.query?.toLowerCase();
   const vendor = params.vendor?.toLowerCase();
   const product = params.product?.toLowerCase();
-  const cwe = params.cwe?.toUpperCase();
+  const cwe = params.cwe ? normalizeCweId(params.cwe) : undefined;
 
   const matched = (index?.entries ?? []).filter((entry) => {
     if (vendor && !entry.vendorProject.toLowerCase().includes(vendor)) return false;
     if (product && !entry.product.toLowerCase().includes(product)) return false;
-    if (cwe && !(entry.cwes ?? []).some((c) => c.toUpperCase() === cwe || c.toUpperCase().includes(cwe))) {
+    if (cwe && !(entry.cwes ?? []).some((c) => c.toUpperCase() === cwe)) {
       return false;
     }
     if (params.addedAfter && entry.dateAdded < params.addedAfter) return false;

@@ -110,6 +110,23 @@ describe('cisa_kev_get / search / recent / stats', () => {
     expect(result.isError).toBe(true);
   });
 
+  it('returns isError when a valid CVE is absent from KEV', async () => {
+    const result = await dispatchToolCall('cisa_kev_get', { cveId: 'CVE-1999-0001' });
+    expect(result.isError).toBe(true);
+    const text = result.content.find((c) => c.type === 'text' && 'text' in c)?.text ?? '';
+    expect(text).toMatch(/not in the CISA KEV catalog/i);
+  });
+
+  it('matches CWE by exact id only (not substring)', async () => {
+    const partial = await dispatchToolCall('cisa_kev_search', { cwe: 'CWE-2', limit: 100 });
+    const partialBody = parseToolJson<{ totalMatched: number }>(partial);
+    expect(partialBody.totalMatched).toBe(0);
+
+    const exact = await dispatchToolCall('cisa_kev_search', { cwe: 'CWE-22', limit: 100 });
+    // May or may not exist in fixture; at least exact match must not throw.
+    expect(exact.isError).toBeFalsy();
+  });
+
   it('searches by vendor with paging cursor', async () => {
     const result = await dispatchToolCall('cisa_kev_search', {
       vendor: 'Microsoft',
@@ -191,6 +208,11 @@ describe('cisa_alerts_list', () => {
     expect(result.isError).toBe(true);
   });
 
+  it('rejects invalid since timestamps', async () => {
+    const result = await dispatchToolCall('cisa_alerts_list', { since: 'not-a-date' });
+    expect(result.isError).toBe(true);
+  });
+
   it('parses fixture RSS', () => {
     expect(parseRssItems(rssAll).length).toBe(3);
     expect(parseRssItems(rssIcs).length).toBe(2);
@@ -200,10 +222,19 @@ describe('cisa_alerts_list', () => {
 describe('cisa_ics_advisory_get', () => {
   it('flattens a CSAF advisory', async () => {
     const result = await dispatchToolCall('cisa_ics_advisory_get', { advisoryId: 'ICSA-24-191-01' });
-    const body = parseToolJson<{ advisoryId: string; title: string; cves: unknown[] }>(result);
+    const body = parseToolJson<{
+      advisoryId: string;
+      title: string;
+      cves: unknown[];
+      sectors: string[];
+      affected: Array<{ versions?: string[] }>;
+    }>(result);
     expect(body.advisoryId).toBe('ICSA-24-191-01');
     expect(body.title).toMatch(/Delta Electronics/i);
     expect(body.cves.length).toBeGreaterThan(0);
+    expect(body.sectors.some((s) => /Critical Manufacturing/i.test(s))).toBe(true);
+    const versions = body.affected.flatMap((a) => a.versions ?? []);
+    expect(versions.some((v) => v.includes('<=') || v.includes('2.1.0.10'))).toBe(true);
   });
 
   it('rejects invalid advisory ids', async () => {

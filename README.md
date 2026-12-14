@@ -39,7 +39,7 @@ npm start
 cp .env.example .env
 # set CONDUIT_S2S_SECRET=$(openssl rand -hex 32)  — or MCP_ALLOW_INSECURE_DEV=1 for loopback-only
 npm run build
-npm run start:http
+npm run start:http   # loads .env via node --env-file=.env
 ```
 
 - `POST /mcp` — Streamable HTTP (stateless JSON)

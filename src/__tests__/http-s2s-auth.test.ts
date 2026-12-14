@@ -61,23 +61,19 @@ interface HttpResult {
   body: string;
 }
 
-function sendHttp(options: {
+async function sendHttp(options: {
   port: number;
   method: string;
   path: string;
   headers?: Record<string, string>;
   body?: string;
 }): Promise<HttpResult> {
-  return new Promise((resolve, reject) => {
-    const req = fetch(`http://127.0.0.1:${options.port}${options.path}`, {
-      method: options.method,
-      headers: options.headers,
-      body: options.body,
-    }).then(async (res) => {
-      resolve({ status: res.status, body: await res.text() });
-    }, reject);
-    void req;
+  const res = await fetch(`http://127.0.0.1:${options.port}${options.path}`, {
+    method: options.method,
+    headers: options.headers,
+    body: options.body,
   });
+  return { status: res.status, body: await res.text() };
 }
 
 async function listen(): Promise<{ port: number; address: string; server: Server }> {

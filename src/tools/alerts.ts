@@ -3,10 +3,17 @@ import { listAlerts } from '../sources/rss.js';
 import type { CallToolResult, Tool } from './types.js';
 import { errorResult, parseOrError, READ_ONLY_ANNOTATIONS, textResult } from './shared.js';
 
+const IsoDateTimeSchema = z
+  .string()
+  .trim()
+  .refine((value) => Number.isFinite(Date.parse(value)), {
+    message: 'since must be a valid ISO 8601 date or date-time',
+  });
+
 const Schema = z.object({
   feed: z.enum(['all', 'ics']).default('all'),
   limit: z.number().int().min(1).max(50).default(20),
-  since: z.string().trim().min(1).optional(),
+  since: IsoDateTimeSchema.optional(),
 });
 
 export const ALERT_TOOLS: Tool[] = [

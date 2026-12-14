@@ -88,7 +88,10 @@ function walkProducts(
   const next = { ...trail };
   if (b.category === 'vendor') next.vendor = b.name;
   if (b.category === 'product_name') next.product = b.name;
-  if (b.category === 'product_version' && next.product) {
+  if (
+    (b.category === 'product_version' || b.category === 'product_version_range') &&
+    next.product
+  ) {
     const existing = out.find((a) => a.vendor === next.vendor && a.product === next.product);
     if (existing) {
       existing.versions = [...(existing.versions ?? []), String(b.name ?? '')];
@@ -114,7 +117,7 @@ export function flattenCsaf(doc: unknown, advisoryId: string): FlattenedIcsAdvis
         version?: string;
         revision_history?: Array<{ date?: string; number?: string; summary?: string }>;
       };
-      notes?: Array<{ category?: string; text?: string }>;
+      notes?: Array<{ category?: string; title?: string; text?: string }>;
     };
     product_tree?: { branches?: unknown[] };
     vulnerabilities?: Array<{
@@ -177,7 +180,9 @@ export function flattenCsaf(doc: unknown, advisoryId: string): FlattenedIcsAdvis
 
   const sectors: string[] = [];
   for (const note of root.document?.notes ?? []) {
-    if (note.category === 'other' && note.text && /sector/i.test(note.text)) {
+    // CISA CSAF puts the label in note.title (e.g. "Critical infrastructure sectors")
+    // and the sector names in note.text.
+    if (note.category === 'other' && note.title && /sector/i.test(note.title) && note.text) {
       sectors.push(note.text);
     }
   }

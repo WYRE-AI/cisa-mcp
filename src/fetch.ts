@@ -1,6 +1,9 @@
 /**
  * Allowlisted outbound HTTP for CISA public feeds.
  * Callers never supply URLs — only host-allowlisted constants from sources/*.
+ *
+ * Redirects use `redirect: 'manual'`: every Location hop is allowlist-checked
+ * before the next request (CISA SEC L1 / CWE-918).
  */
 import { USER_AGENT } from './version.js';
 
@@ -9,12 +12,16 @@ export const ALLOWED_HOSTS = new Set(['www.cisa.gov', 'raw.githubusercontent.com
 export const DEFAULT_TIMEOUT_MS = 15_000;
 export const KEV_MAX_BYTES = 10 * 1024 * 1024;
 export const DEFAULT_MAX_BYTES = 5 * 1024 * 1024;
+/** Max redirect hops (each hop must pass the allowlist before the next request). */
+export const MAX_REDIRECTS = 5;
+
+const REDIRECT_STATUSES = new Set([301, 302, 303, 307, 308]);
 
 export class FetchError extends Error {
   constructor(
     message: string,
     readonly status?: number,
-    readonly code?: 'timeout' | 'too_large' | 'host_blocked' | 'network' | 'http'
+    readonly code?: 'timeout' | 'too_large' | 'host_blocked' | 'network' | 'http' | 'redirect'
   ) {
     super(message);
     this.name = 'FetchError';
@@ -37,10 +44,10 @@ export interface FetchResult {
   notModified: boolean;
 }
 
-function assertAllowedUrl(urlString: string): URL {
+export function assertAllowedUrl(urlString: string, base?: string | URL): URL {
   let url: URL;
   try {
-    url = new URL(urlString);
+    url = base ? new URL(urlString, base) : new URL(urlString);
   } catch {
     throw new FetchError(`Invalid URL: ${urlString}`, undefined, 'host_blocked');
   }
@@ -53,20 +60,60 @@ function assertAllowedUrl(urlString: string): URL {
   return url;
 }
 
+type FetchImpl = typeof fetch;
+let fetchImpl: FetchImpl = fetch;
+
+/** Test hook — restore with __resetFetchTestHooks. */
+export function __setFetchTestHooks(hooks: { fetch?: FetchImpl }): void {
+  if (hooks.fetch) fetchImpl = hooks.fetch;
+}
+
+export function __resetFetchTestHooks(): void {
+  fetchImpl = fetch;
+}
+
+async function readBodyCapped(response: Response, maxBytes: number): Promise<Buffer> {
+  const contentLength = Number(response.headers.get('content-length'));
+  if (Number.isFinite(contentLength) && contentLength > maxBytes) {
+    throw new FetchError(`Response Content-Length ${contentLength} exceeds ${maxBytes} bytes`, response.status, 'too_large');
+  }
+
+  const reader = response.body?.getReader();
+  if (!reader) {
+    const buf = Buffer.from(await response.arrayBuffer());
+    if (buf.byteLength > maxBytes) {
+      throw new FetchError(`Response body exceeds ${maxBytes} bytes`, response.status, 'too_large');
+    }
+    return buf;
+  }
+
+  const chunks: Uint8Array[] = [];
+  let total = 0;
+  for (;;) {
+    const { done, value } = await reader.read();
+    if (done) break;
+    total += value.byteLength;
+    if (total > maxBytes) {
+      await reader.cancel();
+      throw new FetchError(`Response body exceeds ${maxBytes} bytes`, response.status, 'too_large');
+    }
+    chunks.push(value);
+  }
+  return Buffer.concat(chunks.map((c) => Buffer.from(c)));
+}
+
 /**
- * GET/HEAD against an allowlisted HTTPS URL with timeout, size cap, and
- * conditional-request headers. No redirects to other hosts are followed
- * beyond the Response.redirect default to same-origin semantics — we reject
- * any final URL that leaves the allowlist.
+ * GET/HEAD against an allowlisted HTTPS URL with timeout, size cap,
+ * conditional-request headers, and manually validated redirects.
  */
 export async function fetchAllowlisted(
   urlString: string,
   options: FetchOptions = {}
 ): Promise<FetchResult> {
-  const url = assertAllowedUrl(urlString);
+  let currentUrl = assertAllowedUrl(urlString);
   const timeoutMs = options.timeoutMs ?? DEFAULT_TIMEOUT_MS;
   const maxBytes = options.maxBytes ?? DEFAULT_MAX_BYTES;
-  const method = options.method ?? 'GET';
+  let method = options.method ?? 'GET';
 
   const headers: Record<string, string> = {
     'User-Agent': USER_AGENT,
@@ -79,70 +126,64 @@ export async function fetchAllowlisted(
   const timer = setTimeout(() => controller.abort(), timeoutMs);
 
   try {
-    const response = await fetch(url, {
-      method,
-      headers,
-      signal: controller.signal,
-      redirect: 'follow',
-    });
+    for (let hop = 0; ; hop += 1) {
+      const response = await fetchImpl(currentUrl, {
+        method,
+        headers,
+        signal: controller.signal,
+        redirect: 'manual',
+      });
 
-    const finalUrl = new URL(response.url);
-    if (!ALLOWED_HOSTS.has(finalUrl.hostname) || finalUrl.protocol !== 'https:') {
-      throw new FetchError(
-        `Blocked redirect host (not on allowlist): ${finalUrl.hostname}`,
-        response.status,
-        'host_blocked'
-      );
-    }
-
-    const etag = response.headers.get('etag') ?? undefined;
-    const lastModified = response.headers.get('last-modified') ?? undefined;
-
-    if (response.status === 304) {
-      return { status: 304, body: Buffer.alloc(0), etag, lastModified, notModified: true };
-    }
-
-    if (!response.ok) {
-      throw new FetchError(`HTTP ${response.status} for ${url.hostname}${url.pathname}`, response.status, 'http');
-    }
-
-    const contentLength = Number(response.headers.get('content-length'));
-    if (Number.isFinite(contentLength) && contentLength > maxBytes) {
-      throw new FetchError(`Response Content-Length ${contentLength} exceeds ${maxBytes} bytes`, response.status, 'too_large');
-    }
-
-    if (method === 'HEAD') {
-      return { status: response.status, body: Buffer.alloc(0), etag, lastModified, notModified: false };
-    }
-
-    const reader = response.body?.getReader();
-    if (!reader) {
-      const buf = Buffer.from(await response.arrayBuffer());
-      if (buf.byteLength > maxBytes) {
-        throw new FetchError(`Response body exceeds ${maxBytes} bytes`, response.status, 'too_large');
+      if (REDIRECT_STATUSES.has(response.status)) {
+        // Discard any redirect body so sockets stay clean.
+        try {
+          await response.arrayBuffer();
+        } catch {
+          /* ignore */
+        }
+        if (hop >= MAX_REDIRECTS) {
+          throw new FetchError(`Too many redirects (max ${MAX_REDIRECTS})`, response.status, 'redirect');
+        }
+        const location = response.headers.get('location');
+        if (!location) {
+          throw new FetchError(`Redirect ${response.status} missing Location header`, response.status, 'redirect');
+        }
+        // Validate BEFORE the next request — never follow off-allowlist hops.
+        currentUrl = assertAllowedUrl(location, currentUrl);
+        if (response.status === 303 && method === 'HEAD') {
+          // Keep HEAD for HEAD; 303 typically switches POST→GET, irrelevant here.
+        }
+        continue;
       }
-      return { status: response.status, body: buf, etag, lastModified, notModified: false };
-    }
 
-    const chunks: Uint8Array[] = [];
-    let total = 0;
-    for (;;) {
-      const { done, value } = await reader.read();
-      if (done) break;
-      total += value.byteLength;
-      if (total > maxBytes) {
-        await reader.cancel();
-        throw new FetchError(`Response body exceeds ${maxBytes} bytes`, response.status, 'too_large');
+      const etag = response.headers.get('etag') ?? undefined;
+      const lastModified = response.headers.get('last-modified') ?? undefined;
+
+      if (response.status === 304) {
+        return { status: 304, body: Buffer.alloc(0), etag, lastModified, notModified: true };
       }
-      chunks.push(value);
+
+      if (!response.ok) {
+        throw new FetchError(
+          `HTTP ${response.status} for ${currentUrl.hostname}${currentUrl.pathname}`,
+          response.status,
+          'http'
+        );
+      }
+
+      if (method === 'HEAD') {
+        return { status: response.status, body: Buffer.alloc(0), etag, lastModified, notModified: false };
+      }
+
+      const body = await readBodyCapped(response, maxBytes);
+      return {
+        status: response.status,
+        body,
+        etag,
+        lastModified,
+        notModified: false,
+      };
     }
-    return {
-      status: response.status,
-      body: Buffer.concat(chunks.map((c) => Buffer.from(c))),
-      etag,
-      lastModified,
-      notModified: false,
-    };
   } catch (error) {
     if (error instanceof FetchError) throw error;
     if (error instanceof Error && error.name === 'AbortError') {
