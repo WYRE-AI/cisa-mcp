@@ -147,7 +147,62 @@ describe('manual redirect allowlisting', () => {
 
     await expect(
       fetchAllowlisted('https://www.cisa.gov/big', { maxBytes: 1024 })
-    ).rejects.toMatchObject({ code: 'too_large' });
+    ).rejects.toMatchObject({ code: 'too_large', status: 200 });
     expect(cancel).toHaveBeenCalled();
+  });
+
+  it('keeps HTTP status when body cancel() rejects on a non-OK response', async () => {
+    const cleanup = new Error('stream already errored');
+    __setFetchTestHooks({
+      fetch: async (_input, init) => {
+        assertManualRedirect(init);
+        const body = new ReadableStream({
+          start(controller) {
+            controller.enqueue(new TextEncoder().encode('not found'));
+          },
+        });
+        body.cancel = async () => {
+          throw cleanup;
+        };
+        return new Response(body, { status: 404, statusText: 'Not Found' });
+      },
+    });
+
+    await expect(fetchAllowlisted('https://www.cisa.gov/missing')).rejects.toMatchObject({
+      name: 'FetchError',
+      code: 'http',
+      status: 404,
+      cause: cleanup,
+    });
+  });
+
+  it('keeps too_large status when Content-Length cancel() rejects', async () => {
+    const cleanup = new Error('cancel failed');
+    __setFetchTestHooks({
+      fetch: async (_input, init) => {
+        assertManualRedirect(init);
+        const body = new ReadableStream({
+          start(controller) {
+            controller.enqueue(new TextEncoder().encode('payload'));
+          },
+        });
+        body.cancel = async () => {
+          throw cleanup;
+        };
+        return new Response(body, {
+          status: 200,
+          headers: { 'content-length': String(10 * 1024 * 1024) },
+        });
+      },
+    });
+
+    await expect(
+      fetchAllowlisted('https://www.cisa.gov/big', { maxBytes: 1024 })
+    ).rejects.toMatchObject({
+      name: 'FetchError',
+      code: 'too_large',
+      status: 200,
+      cause: cleanup,
+    });
   });
 });

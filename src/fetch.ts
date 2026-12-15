@@ -21,9 +21,10 @@ export class FetchError extends Error {
   constructor(
     message: string,
     readonly status?: number,
-    readonly code?: 'timeout' | 'too_large' | 'host_blocked' | 'network' | 'http' | 'redirect'
+    readonly code?: 'timeout' | 'too_large' | 'host_blocked' | 'network' | 'http' | 'redirect',
+    options?: { cause?: unknown }
   ) {
-    super(message);
+    super(message, options);
     this.name = 'FetchError';
   }
 }
@@ -72,16 +73,38 @@ export function __resetFetchTestHooks(): void {
   fetchImpl = fetch;
 }
 
-async function discardResponseBody(response: Response): Promise<void> {
-  // Prefer cancel so oversized/redirect bodies are never buffered into memory.
-  await response.body?.cancel();
+/**
+ * Best-effort body cancel. Never lets a cleanup failure replace a primary
+ * FetchError (status/code must stay intact for callers like CSAF 404 caching).
+ */
+async function discardResponseBody(response: Response): Promise<unknown | undefined> {
+  try {
+    await response.body?.cancel();
+    return undefined;
+  } catch (error) {
+    return error;
+  }
+}
+
+function throwHttpError(
+  message: string,
+  status: number | undefined,
+  code: FetchError['code'],
+  cleanupError?: unknown
+): never {
+  throw new FetchError(message, status, code, cleanupError !== undefined ? { cause: cleanupError } : undefined);
 }
 
 async function readBodyCapped(response: Response, maxBytes: number): Promise<Buffer> {
   const contentLength = Number(response.headers.get('content-length'));
   if (Number.isFinite(contentLength) && contentLength > maxBytes) {
-    await discardResponseBody(response);
-    throw new FetchError(`Response Content-Length ${contentLength} exceeds ${maxBytes} bytes`, response.status, 'too_large');
+    const cleanupError = await discardResponseBody(response);
+    throwHttpError(
+      `Response Content-Length ${contentLength} exceeds ${maxBytes} bytes`,
+      response.status,
+      'too_large',
+      cleanupError
+    );
   }
 
   const reader = response.body?.getReader();
@@ -142,13 +165,18 @@ export async function fetchAllowlisted(
 
       if (REDIRECT_STATUSES.has(response.status)) {
         // Cancel rather than buffering — redirect bodies can be large and are unused.
-        await discardResponseBody(response);
+        const cleanupError = await discardResponseBody(response);
         if (hop >= MAX_REDIRECTS) {
-          throw new FetchError(`Too many redirects (max ${MAX_REDIRECTS})`, response.status, 'redirect');
+          throwHttpError(`Too many redirects (max ${MAX_REDIRECTS})`, response.status, 'redirect', cleanupError);
         }
         const location = response.headers.get('location');
         if (!location) {
-          throw new FetchError(`Redirect ${response.status} missing Location header`, response.status, 'redirect');
+          throwHttpError(
+            `Redirect ${response.status} missing Location header`,
+            response.status,
+            'redirect',
+            cleanupError
+          );
         }
         // Validate BEFORE the next request — never follow off-allowlist hops.
         currentUrl = assertAllowedUrl(location, currentUrl);
@@ -164,11 +192,12 @@ export async function fetchAllowlisted(
       }
 
       if (!response.ok) {
-        await discardResponseBody(response);
-        throw new FetchError(
+        const cleanupError = await discardResponseBody(response);
+        throwHttpError(
           `HTTP ${response.status} for ${currentUrl.hostname}${currentUrl.pathname}`,
           response.status,
-          'http'
+          'http',
+          cleanupError
         );
       }
 

@@ -6,11 +6,10 @@ on:
   pull_request:
     branches: [main]
 
-# Thin caller for the canonical reusable release pipeline. The build ->
-# semantic-release -> Docker -> MCP Registry -> security chain lives in
-# WYRE-AI/reusable-workflows so every *-mcp repo stays in lockstep instead
-# of drifting per-repo. PR-time lint/test gating is test.yml's concern; this
-# workflow only runs the release path.
+# Thin caller for the release pipeline. Sourced from
+# WYRE-AI/reusable-workflows mcp-server-release.yml@508ef4dd, vendored locally
+# so the Docker job checks out the release tag (not floating main).
+# PR-time lint/test gating is also covered by test.yml.
 jobs:
   release:
     permissions:
@@ -21,7 +20,7 @@ jobs:
       packages: write
       id-token: write
       security-events: write
-    uses: WYRE-AI/reusable-workflows/.github/workflows/mcp-server-release.yml@508ef4ddcd19285d108423a27f44078a15451575
+    uses: ./.github/workflows/mcp-server-release.yml
     with:
       server-name: cisa-mcp
       image-name: ghcr.io/wyre-ai/cisa-mcp
