@@ -1,0 +1,44 @@
+{
+  "$schema": "https://static.modelcontextprotocol.io/schemas/2025-12-11/server.schema.json",
+  "name": "io.github.WYRE-AI/cisa-mcp",
+  "title": "CISA Cybersecurity",
+  "description": "Read-only, keyless CISA MCP: KEV catalog, SSVC/Vulnrichment, ICS CSAF advisories, and alert feeds.",
+  "repository": {
+    "url": "https://github.com/WYRE-AI/cisa-mcp",
+    "source": "github"
+  },
+  "version": "0.0.0",
+  "websiteUrl": "https://www.cisa.gov/known-exploited-vulnerabilities-catalog",
+  "packages": [
+    {
+      "registryType": "oci",
+      "identifier": "ghcr.io/wyre-ai/cisa-mcp:0.0.0",
+      "transport": {
+        "type": "stdio"
+      },
+      "environmentVariables": [
+        {
+          "name": "MCP_TRANSPORT",
+          "description": "Transport mode for the server. Set to 'stdio' for local CLI use; the image defaults to 'http' for gateway hosting.",
+          "isRequired": false,
+          "default": "stdio",
+          "format": "string"
+        },
+        {
+          "name": "LOG_LEVEL",
+          "description": "Log verbosity: debug, info, warn, error",
+          "isRequired": false,
+          "default": "info",
+          "format": "string"
+        },
+        {
+          "name": "CISA_KEV_REFRESH_MINUTES",
+          "description": "How often to refresh the in-memory KEV catalog (minutes, default 60).",
+          "isRequired": false,
+          "default": "60",
+          "format": "string"
+        }
+      ]
+    }
+  ]
+}
