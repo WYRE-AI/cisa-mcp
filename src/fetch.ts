@@ -123,8 +123,18 @@ async function readBodyCapped(response: Response, maxBytes: number): Promise<Buf
     if (done) break;
     total += value.byteLength;
     if (total > maxBytes) {
-      await reader.cancel();
-      throw new FetchError(`Response body exceeds ${maxBytes} bytes`, response.status, 'too_large');
+      let cleanupError: unknown;
+      try {
+        await reader.cancel();
+      } catch (error) {
+        cleanupError = error;
+      }
+      throwHttpError(
+        `Response body exceeds ${maxBytes} bytes`,
+        response.status,
+        'too_large',
+        cleanupError
+      );
     }
     chunks.push(value);
   }

@@ -1,6 +1,8 @@
-# LOCAL COPY of WYRE-AI/reusable-workflows mcp-server-release.yml@508ef4dd
-# with one cisa-mcp fix: docker checkout uses the release tag instead of main.
-# Revert to the fleet reusable pin once reusable-workflows lands the same fix.
+# LOCAL COPY of WYRE-AI/reusable-workflows mcp-server-release.yml@85387ad9
+# (WYREAI-714: persist-credentials:false, npm ci --ignore-scripts, push-only publish)
+# plus cisa-mcp fixes: refs/tags checkout, detect/recovery hardening, no unused
+# npm build secrets, gated latest promotion, GHCR/registry publish guards.
+# Revert to a fleet SHA pin once reusable-workflows lands the same set.
 #
 name: MCP Server Release (reusable)
 
@@ -111,10 +113,34 @@ name: MCP Server Release (reusable)
 #   itself for the full detail and why this is a new parallel job rather than
 #   a restructure of `release`'s own (unchanged) steps.
 #
+# SIXTH FIX: pull_request runs must be verify-only with least privilege
+# (WYREAI-714).
+#
+#   Callers trigger on push AND pull_request with a job-level grant of
+#   contents/packages/id-token/issues/pull-requests/security-events: write and
+#   `secrets: inherit`. A reusable workflow can only NARROW that grant, so this
+#   file does what it can: `verify` declares `contents: read` + `packages: read`
+#   itself (no write token, no id-token), references no secret except the
+#   automatic GITHUB_TOKEN, checks out with `persist-credentials: false`, and
+#   installs with `--ignore-scripts` so no dependency lifecycle script runs
+#   while the npm auth token is in the environment. Every job that publishes,
+#   pushes, uploads or holds OIDC is additionally gated on
+#   `github.event_name == 'push'`, not just on `released == 'true'`.
+#
+#   What this file CANNOT do is remove the caller's own grant: the caller job's
+#   `permissions` still define the ceiling, and a nested job that requests more
+#   than that ceiling fails workflow validation even if its `if:` would skip it.
+#   So a caller job with read-only permissions cannot call THIS file at all.
+#   Callers that want the grant gone on pull_request call the verify-only
+#   `mcp-server-verify.yml` from a pull_request-only job and this file from a
+#   push-only job. See README "Least privilege on pull_request".
+#   `mcp-server-verify.yml` repeats `verify` below; keep the two in sync.
+#
 # GATING CONTRACT:
-#   verify       ← unconditional. Runs on push AND pull_request alike.
+#   verify       ← unconditional. Runs on push AND pull_request alike, with
+#                  contents: read + packages: read only.
 #   release      ← push-to-main only, AND needs: [verify].
-#   docker       ← runs only when release.outputs.released == 'true'
+#   docker       ← push AND release.outputs.released == 'true'
 #   mcpb         ← same gate, in its own job needing only `release`, so a pack
 #                  failure does not stop docker/mcp-registry/security from
 #                  running here. NOTE: that is workflow-internal only. Callers
@@ -123,7 +149,7 @@ name: MCP Server Release (reusable)
 #                  needs: release`. A pack failure IS deploy-blocking from the
 #                  caller's side — see the note above the mcpb job.
 #   mcp-registry ← always() ensures its `if:` is evaluated even when docker
-#                  was skipped; then guards on released == 'true' AND
+#                  was skipped; then guards on push AND released == 'true' AND
 #                  docker result == 'success'.
 #   security     ← same gating as mcp-registry: scans the exact image tag the
 #                  docker job just pushed and uploads SARIF to code scanning.
@@ -237,6 +263,33 @@ jobs:
   #    repo without a working build script was never going to survive the
   #    existing `release` job's own unconditional `npm run build` either, so
   #    requiring it here changes nothing about what already had to hold true.
+  #
+  #    LEAST PRIVILEGE (WYREAI-714). This job runs PR code (build, lint, test)
+  #    on every pull_request, so it is the one job here that must hold nothing
+  #    worth stealing:
+  #      - `permissions` below REPLACES the caller's grant for this job, so even
+  #        if the caller granted contents/packages/id-token/security-events:
+  #        write, this job gets contents: read + packages: read and nothing
+  #        else (every unlisted scope, id-token included, is `none`).
+  #        `packages: read` is kept because npm.pkg.github.com needs it to serve
+  #        the @wyre-* SDKs (see the 403 note on the release job's install);
+  #        it is read-only.
+  #      - no secret is referenced except the automatic GITHUB_TOKEN, so
+  #        `secrets: inherit` in a caller exposes nothing to any step here.
+  #      - checkout drops the token from .git/config (`persist-credentials:
+  #        false`); the build/lint/test steps never needed it.
+  #      - `npm ci --ignore-scripts`: dependency lifecycle scripts would
+  #        otherwise run with NODE_AUTH_TOKEN (the GITHUB_TOKEN) in their
+  #        environment. Safe here because this job runs `npm run build`
+  #        explicitly, so the repos' `prepare: npm run build` (15 fleet repos)
+  #        is not needed, and native tools that ship their binary as an
+  #        optional dependency (esbuild/tsup, msw, workerd, unrs-resolver) do
+  #        not need their postinstall to run. Checked 2026-11-11: build, lint
+  #        and test pass with --ignore-scripts on autotask-mcp (the only repo
+  #        with sqlite3), iqms-mcp (oracledb), rootly-mcp / ironscales-mcp /
+  #        mimecast-mcp (workerd), marketsharp-mcp, hudu-mcp and cipp-mcp.
+  #        The `release`, `mcpb` and docker paths keep running scripts: they
+  #        are push-only and their output ships.
   # ────────────────────────────────────────────────────────────────────────────
   verify:
     name: Build, Lint, Test
@@ -248,6 +301,8 @@ jobs:
     steps:
       - name: Checkout
         uses: actions/checkout@df4cb1c069e1874edd31b4311f1884172cec0e10  # v6.0.3
+        with:
+          persist-credentials: false
 
       - name: Setup Node.js
         uses: actions/setup-node@48b55a011bda9f5d6aeb4c2d9c7362e8dae4041e  # v6.4.0
@@ -266,7 +321,7 @@ jobs:
         run: echo "@wyre-technology:registry=https://npm.pkg.github.com" >> "$NPM_CONFIG_USERCONFIG"
 
       - name: Install dependencies
-        run: npm ci
+        run: npm ci --ignore-scripts
         env:
           NODE_AUTH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
 
@@ -369,8 +424,16 @@ jobs:
 
           echo "::warning::semantic-release exited $rc; checking for a half-finished release"
           git fetch --tags --force origin
+          set +e
           HEAD_TAG=$(git tag --points-at HEAD --sort=-version:refname \
-            | grep -E '^v[0-9]' | head -1 || true)
+            | grep -E '^v[0-9]' | head -1)
+          tag_rc=$?
+          set -e
+          # grep exits 1 when no tag matches — that is the no-tag path, not a failure.
+          if [ "$tag_rc" -gt 1 ]; then
+            echo "::error::git tag --points-at HEAD failed with exit $tag_rc"
+            exit "$tag_rc"
+          fi
           if [ -z "$HEAD_TAG" ] \
              || ! git ls-remote --exit-code --tags origin "refs/tags/$HEAD_TAG" >/dev/null; then
             echo "::error::semantic-release failed and no release tag on HEAD reached origin; not recoverable here."
@@ -424,20 +487,52 @@ jobs:
           #
           # --sort=-version:refname puts the highest semver first so head -1
           # picks the stable release over a pre-release if both exist on HEAD.
+          set +e
           HEAD_TAG=$(git tag --points-at HEAD --sort=-version:refname \
             | grep -E '^v[0-9]' | head -1)
+          tag_rc=$?
+          set -e
+          if [ "$tag_rc" -gt 1 ]; then
+            echo "::error::git tag --points-at HEAD failed with exit $tag_rc"
+            exit "$tag_rc"
+          fi
 
-          if [ -n "$HEAD_TAG" ] \
-             && gh release view "$HEAD_TAG" --repo "$GITHUB_REPOSITORY" &>/dev/null; then
-            VERSION="${HEAD_TAG#v}"
-            printf 'version=%s\n'  "$VERSION"   >> "$GITHUB_OUTPUT"
-            printf 'tag_name=%s\n' "$HEAD_TAG"  >> "$GITHUB_OUTPUT"
-            printf 'released=true\n'            >> "$GITHUB_OUTPUT"
-            echo "::notice::Released $HEAD_TAG"
-          else
+          if [ -z "$HEAD_TAG" ]; then
             printf 'released=false\n' >> "$GITHUB_OUTPUT"
             echo "::notice::No new release — semantic-release found no releasable commits."
+            exit 0
           fi
+
+          # Tag exists: verify the GitHub Release with retries. Never treat a
+          # transient gh failure as a no-op release.
+          view_ok=false
+          view_err=""
+          for delay in 0 5 15 30; do
+            if [ "$delay" -gt 0 ]; then sleep "$delay"; fi
+            set +e
+            view_err=$(gh release view "$HEAD_TAG" --repo "$GITHUB_REPOSITORY" 2>&1)
+            view_rc=$?
+            set -e
+            if [ "$view_rc" -eq 0 ]; then
+              view_ok=true
+              break
+            fi
+            # 404 / not found → partial release (tag without Release object)
+            if echo "$view_err" | grep -qiE 'could not find|not found|HTTP 404'; then
+              echo "::error::Partial release: tag $HEAD_TAG exists on HEAD but GitHub Release is missing. Recreate the Release (or re-run after recovery) before publishing."
+              exit 1
+            fi
+          done
+          if [ "$view_ok" != true ]; then
+            echo "::error::gh release view failed for $HEAD_TAG after retries: $view_err"
+            exit 1
+          fi
+
+          VERSION="${HEAD_TAG#v}"
+          printf 'version=%s\n'  "$VERSION"   >> "$GITHUB_OUTPUT"
+          printf 'tag_name=%s\n' "$HEAD_TAG"  >> "$GITHUB_OUTPUT"
+          printf 'released=true\n'            >> "$GITHUB_OUTPUT"
+          echo "::notice::Released $HEAD_TAG"
 
   # ────────────────────────────────────────────────────────────────────────────
   # 2. Docker build + GHCR push
@@ -454,7 +549,10 @@ jobs:
     # produced an empty version output, docker still ran and hit the
     # "RELEASE_VERSION is empty" guard, silently cascading mcp-registry to
     # `skipped`. Now docker simply does not run unless a real release was cut.
-    if: needs.release.outputs.released == 'true'
+    # The event check is redundant with `released` (release only runs on push)
+    # and kept so a pull_request run can never reach a job holding
+    # `packages: write`, whatever the output says.
+    if: github.event_name == 'push' && needs.release.outputs.released == 'true'
     permissions:
       contents: read
       packages: write
@@ -465,9 +563,10 @@ jobs:
       - name: Checkout
         uses: actions/checkout@df4cb1c069e1874edd31b4311f1884172cec0e10  # v6.0.3
         with:
-          # Build the released commit/tag, not floating main (race with later pushes).
-          ref: ${{ needs.release.outputs.tag_name }}
+          # Fully-qualified tag ref — never a bare name (branch/tag ambiguity).
+          ref: refs/tags/${{ needs.release.outputs.tag_name }}
           fetch-depth: 0
+          persist-credentials: false
 
       # Register binfmt handlers so buildx can build a foreign architecture on
       # this amd64 runner. Required by any caller passing a non-amd64 entry in
@@ -497,36 +596,16 @@ jobs:
         uses: docker/metadata-action@80c7e94dd9b9319bd5eb7a0e0fe9291e23a2a2e9  # v6.1.0
         with:
           images: ${{ inputs.image-name }}
+          # `latest` is promoted separately after confirming this release is current.
           tags: |
             type=semver,pattern={{version}},value=v${{ needs.release.outputs.version }}
             type=semver,pattern={{major}}.{{minor}},value=v${{ needs.release.outputs.version }}
             type=semver,pattern={{major}},value=v${{ needs.release.outputs.version }}
-            type=raw,value=latest,enable={{is_default_branch}}
 
-      # GitHub Packages auth for `npm ci` of private @wyre-technology/node-* SDK
-      # deps inside the Docker build. *-mcp Dockerfiles use one of three styles;
-      # we supply all three so this reusable is a drop-in for every repo without
-      # per-repo Dockerfile changes:
-      #   1. `ARG NODE_AUTH_TOKEN` + committed .npmrc referencing it  → build-arg
-      #   2. `ARG GITHUB_TOKEN` + Dockerfile writes its own .npmrc      → build-arg
-      #   3. `RUN --mount=type=secret,id=npmrc`                          → secret-file
-      # Unconsumed build-args / secrets are a harmless Docker warning, never an error.
-      # Same npm auth as the release job: GITHUB_TOKEN (this job already has
-      # `packages: write` for the ghcr push, which covers registry reads of the
-      # public @wyre-technology/* SDKs). Custom App installation tokens are NOT
-      # accepted by the npm registry for cross-repo package reads (403
-      # "Permission installation not allowed to Read organization package") —
-      # first proven live by ninjaone-mcp v2.0.0's failed image build.
-      - name: Prepare npmrc build secret
-        run: |
-          {
-            echo "@wyre-ai:registry=https://npm.pkg.github.com"
-            # Transition compat: repos may still depend on @wyre-technology/*
-            # SDKs until each SDK republishes under @wyre-ai.
-            echo "@wyre-technology:registry=https://npm.pkg.github.com"
-            echo "//npm.pkg.github.com/:_authToken=${{ secrets.GITHUB_TOKEN }}"
-            echo "always-auth=true"
-          } > /tmp/.npmrc
+      # cisa-mcp Dockerfile does not consume NODE_AUTH_TOKEN / GITHUB_TOKEN /
+      # npmrc secrets — omit them so the package-write token is never
+      # interpolated into a run: block. Reintroduce via env: + BuildKit secret
+      # mount if a later build needs private npm packages.
 
       # provenance: false — 2026-07-23 outage root cause. BuildKit's default
       # SLSA provenance attestation adds an `attestation-manifest` sibling
@@ -549,20 +628,18 @@ jobs:
           platforms: ${{ inputs.platforms }}
           push: true
           provenance: false
+          # Versioned tag only here — `latest` is promoted in a later step only
+          # when this release is still the newest, so an older-job retry cannot
+          # move latest off a newer release.
           tags: |
-            ${{ inputs.image-name }}:latest
             ${{ inputs.image-name }}:v${{ needs.release.outputs.version }}
           labels: ${{ steps.meta.outputs.labels }}
           cache-from: type=gha
           cache-to: type=gha,mode=max
-          secret-files: |
-            npmrc=/tmp/.npmrc
           build-args: |
             VERSION=${{ needs.release.outputs.version }}
             COMMIT_SHA=${{ github.sha }}
             BUILD_DATE=${{ github.event.head_commit.timestamp }}
-            NODE_AUTH_TOKEN=${{ secrets.GITHUB_TOKEN }}
-            GITHUB_TOKEN=${{ secrets.GITHUB_TOKEN }}
 
       # Belt-and-suspenders (defense-in-depth, independent of provenance:false
       # above): never trust steps.push.outputs.digest blindly downstream.
@@ -633,6 +710,30 @@ jobs:
           echo "digest=${DIGEST}" >> "$GITHUB_OUTPUT"
           echo "::notice::Verified $REF is a real image (non-empty config.Env)."
 
+
+      - name: Promote latest only if this release is current
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          IMAGE_NAME: ${{ inputs.image-name }}
+          TAG_NAME: ${{ needs.release.outputs.tag_name }}
+          VERSION: ${{ needs.release.outputs.version }}
+          DIGEST: ${{ steps.resolve.outputs.digest }}
+        run: |
+          # Newest GitHub Release by creation date (fallback: semver sort of tags).
+          CURRENT=$(gh release list --repo "$GITHUB_REPOSITORY" --limit 1 --json tagName \
+            --jq '.[0].tagName // empty')
+          if [ -z "$CURRENT" ]; then
+            CURRENT=$(git ls-remote --tags --refs origin 'refs/tags/v*' \
+              | awk '{print $2}' | sed 's#refs/tags/##' \
+              | sort -V | tail -1)
+          fi
+          if [ "$CURRENT" != "$TAG_NAME" ]; then
+            echo "::notice::Skipping latest promotion: current release is $CURRENT, this job is $TAG_NAME"
+            exit 0
+          fi
+          echo "::notice::Promoting $IMAGE_NAME@$DIGEST to :latest (release $TAG_NAME)"
+          docker buildx imagetools create --tag "$IMAGE_NAME:latest" "$IMAGE_NAME@$DIGEST"
+
   # ────────────────────────────────────────────────────────────────────────────
   # 3. MCPB bundle → GitHub release asset
   #    Needs only `release`, never `docker`, so a pack failure does not stop
@@ -655,7 +756,7 @@ jobs:
     name: Pack and upload MCPB bundle
     runs-on: ubuntu-latest
     needs: [release]
-    if: needs.release.outputs.released == 'true'
+    if: github.event_name == 'push' && needs.release.outputs.released == 'true'
     permissions:
       contents: write   # gh release upload
       packages: read    # npm ci of @wyre-technology/* SDKs from GitHub Packages
@@ -664,7 +765,8 @@ jobs:
       - name: Checkout release tag
         uses: actions/checkout@df4cb1c069e1874edd31b4311f1884172cec0e10  # v6.0.3
         with:
-          ref: ${{ needs.release.outputs.tag_name }}
+          ref: refs/tags/${{ needs.release.outputs.tag_name }}
+          persist-credentials: false
 
       # Auto-detection rather than a caller input: 25 repos regressed at once
       # and all of them already declare `pack:mcpb`. Gating on an input would
@@ -778,7 +880,8 @@ jobs:
       always() &&
       needs.release.outputs.released == 'true' &&
       needs.docker.result == 'success' &&
-      github.event.repository.private != true
+      github.event.repository.private != true &&
+      github.event_name == 'push'
     permissions:
       id-token: write   # GitHub OIDC auth to MCP Registry
       contents: read
@@ -790,7 +893,8 @@ jobs:
       - name: Checkout (post-release HEAD)
         uses: actions/checkout@df4cb1c069e1874edd31b4311f1884172cec0e10  # v6.0.3
         with:
-          ref: ${{ needs.release.outputs.tag_name }}
+          ref: refs/tags/${{ needs.release.outputs.tag_name }}
+          persist-credentials: false
 
       # SUPPLY-CHAIN FIX (fast-follow to the concurrency PR on this file;
       # reported by murph while investigating an unrelated stale task about
@@ -865,18 +969,87 @@ jobs:
       - name: Validate server.json
         run: ./mcp-publisher validate
 
+      - name: Ensure GHCR package is anonymously pullable
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          IMAGE_REF: ${{ inputs.image-name }}:v${{ needs.release.outputs.version }}
+        run: |
+          # First release creates a private GHCR package by default. Make the
+          # package public (best-effort) then confirm an anonymous pull of the
+          # exact version that server.json will advertise.
+          OWNER_LOGIN="${GITHUB_REPOSITORY_OWNER,,}"
+          PKG_NAME="${IMAGE_NAME##*/}"
+          set +e
+          gh api -X PUT \
+            "/orgs/${GITHUB_REPOSITORY_OWNER}/packages/container/${PKG_NAME}/visibility" \
+            -f visibility=public >/dev/null 2>&1
+          # User-owned packages use a different path; ignore failure and fall
+          # through to the anonymous pull check either way.
+          set -e
+          docker logout ghcr.io >/dev/null 2>&1 || true
+          if ! docker buildx imagetools inspect "$IMAGE_REF" >/dev/null 2>&1; then
+            echo "::error::Anonymous pull of $IMAGE_REF failed. Make the GHCR package public before publishing server.json."
+            exit 1
+          fi
+          echo "::notice::$IMAGE_REF is anonymously pullable"
+
       - name: Authenticate to MCP Registry (GitHub OIDC)
         run: ./mcp-publisher login github-oidc
 
-      - name: Publish to MCP Registry
-        run: ./mcp-publisher publish
+      - name: Publish to MCP Registry (idempotent)
+        env:
+          SERVER_NAME: ${{ inputs.server-name }}
+        run: |
+          REGISTRY_URL="https://registry.modelcontextprotocol.io/v0.1/servers"
+          EXPECTED="io.github.WYRE-AI/${SERVER_NAME}"
+          already=false
+          set +e
+          listing=$(curl -fsS "${REGISTRY_URL}?search=${EXPECTED}")
+          list_rc=$?
+          set -e
+          if [ "$list_rc" -ne 0 ]; then
+            echo "::error::Registry lookup failed before publish (HTTP/curl exit $list_rc)"
+            exit "$list_rc"
+          fi
+          if echo "$listing" | jq -e --arg n "$EXPECTED" --arg v "$VERSION" \
+              '.servers[]?.server | select(.name == $n and .version == $v)' >/dev/null; then
+            already=true
+            echo "::notice::$EXPECTED@$VERSION already listed — skipping publish"
+          fi
+          if [ "$already" != true ]; then
+            ./mcp-publisher publish
+          fi
 
       - name: Verify registry listing
+        env:
+          SERVER_NAME: ${{ inputs.server-name }}
         run: |
-          sleep 5
-          curl -sf \
-            "https://registry.modelcontextprotocol.io/v0.1/servers?search=io.github.WYRE-AI/${{ inputs.server-name }}" \
-            | jq '.servers[]?.server | {name, version}'
+          REGISTRY_URL="https://registry.modelcontextprotocol.io/v0.1/servers"
+          EXPECTED="io.github.WYRE-AI/${SERVER_NAME}"
+          found=false
+          for delay in 5 10 20 30; do
+            sleep "$delay"
+            set +e
+            body=$(curl -fsS "${REGISTRY_URL}?search=${EXPECTED}")
+            curl_rc=$?
+            set -e
+            if [ "$curl_rc" -ne 0 ]; then
+              echo "::warning::Registry listing HTTP/curl failed (exit $curl_rc); retrying"
+              continue
+            fi
+            if echo "$body" | jq -e --arg n "$EXPECTED" --arg v "$VERSION" \
+                '.servers[]?.server | select(.name == $n and .version == $v)' >/dev/null; then
+              found=true
+              echo "$body" | jq --arg n "$EXPECTED" --arg v "$VERSION" \
+                '[.servers[]?.server | select(.name == $n and .version == $v) | {name, version}]'
+              break
+            fi
+            echo "::warning::Registry listing does not yet include $EXPECTED@$VERSION; retrying"
+          done
+          if [ "$found" != true ]; then
+            echo "::error::Registry listing never confirmed $EXPECTED@$VERSION"
+            exit 1
+          fi
 
   # ────────────────────────────────────────────────────────────────────────────
   # 5. Trivy image scan → GitHub code scanning
@@ -902,9 +1075,10 @@ jobs:
     if: >
       always() &&
       needs.release.outputs.released == 'true' &&
-      needs.docker.result == 'success'
+      needs.docker.result == 'success' &&
+      github.event_name == 'push'
     permissions:
-      actions: read            # SARIF upload reads run metadata (private repos)
+      actions: read           # SARIF upload reads run metadata (private repos)
       contents: read
       packages: read           # ghcr pull of the just-pushed image
       security-events: write   # SARIF upload to code scanning

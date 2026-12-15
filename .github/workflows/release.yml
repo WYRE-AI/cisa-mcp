@@ -6,9 +6,9 @@ on:
   pull_request:
     branches: [main]
 
-# Thin caller for the release pipeline. Sourced from
-# WYRE-AI/reusable-workflows mcp-server-release.yml@508ef4dd, vendored locally
-# so the Docker job checks out the release tag (not floating main).
+# Thin caller for the release pipeline. Vendored from
+# WYRE-AI/reusable-workflows mcp-server-release.yml@85387ad9 (WYREAI-714) with
+# local hardening (refs/tags checkout, gated latest, registry/GHCR guards).
 # PR-time lint/test gating is also covered by test.yml.
 jobs:
   release:

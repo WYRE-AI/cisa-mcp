@@ -1,10 +1,17 @@
 import { execFileSync } from 'node:child_process';
-import { readFileSync } from 'node:fs';
+import { existsSync, readFileSync } from 'node:fs';
 import { describe, expect, it } from 'vitest';
+
+const root = new URL('../..', import.meta.url).pathname;
+
+function ensureDistBuilt(): void {
+  if (existsSync(`${root}/dist/index.js`)) return;
+  execFileSync('npm', ['run', 'build'], { cwd: root, stdio: 'inherit' });
+}
 
 describe('npm package files', () => {
   it('declares files: ["dist"] so shared chunks ship with the bin', () => {
-    const pkg = JSON.parse(readFileSync(new URL('../../package.json', import.meta.url), 'utf8')) as {
+    const pkg = JSON.parse(readFileSync(`${root}/package.json`, 'utf8')) as {
       files?: string[];
       bin?: Record<string, string>;
     };
@@ -13,8 +20,9 @@ describe('npm package files', () => {
   });
 
   it('npm pack includes the full dist tree, not only the bin entry', () => {
+    ensureDistBuilt();
     const listing = execFileSync('npm', ['pack', '--dry-run', '--json'], {
-      cwd: new URL('../..', import.meta.url).pathname,
+      cwd: root,
       encoding: 'utf8',
     });
     const parsed = JSON.parse(listing) as Array<{ files: Array<{ path: string }> }>;

@@ -205,4 +205,34 @@ describe('manual redirect allowlisting', () => {
       cause: cleanup,
     });
   });
+
+  it('keeps too_large when streaming reader.cancel() rejects after the size cap', async () => {
+    const cleanup = new Error('reader cancel failed');
+    __setFetchTestHooks({
+      fetch: async (_input, init) => {
+        assertManualRedirect(init);
+        let reads = 0;
+        const body = new ReadableStream({
+          pull(controller) {
+            reads += 1;
+            controller.enqueue(new TextEncoder().encode('x'.repeat(800)));
+            if (reads >= 3) controller.close();
+          },
+          cancel() {
+            throw cleanup;
+          },
+        });
+        return new Response(body, { status: 200 });
+      },
+    });
+
+    await expect(
+      fetchAllowlisted('https://www.cisa.gov/stream', { maxBytes: 1024 })
+    ).rejects.toMatchObject({
+      name: 'FetchError',
+      code: 'too_large',
+      status: 200,
+      cause: cleanup,
+    });
+  });
 });
