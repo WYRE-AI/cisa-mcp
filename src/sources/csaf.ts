@@ -33,6 +33,10 @@ export interface FlattenedIcsAdvisory {
     details?: string;
     url?: string;
     date?: string;
+    /** CVE this remediation is attached to in the CSAF document (when present). */
+    cve?: string;
+    /** CSAF product_ids this remediation applies to. */
+    productIds?: string[];
   }>;
   sectors: string[];
   revisionHistory: Array<{
@@ -143,6 +147,7 @@ export function flattenCsaf(doc: unknown, advisoryId: string): FlattenedIcsAdvis
         details?: string;
         url?: string;
         date?: string;
+        product_ids?: string[];
       }>;
     }>;
   };
@@ -174,6 +179,8 @@ export function flattenCsaf(doc: unknown, advisoryId: string): FlattenedIcsAdvis
         details: rem.details,
         url: rem.url,
         date: rem.date,
+        cve: vuln.cve,
+        productIds: rem.product_ids,
       });
     }
   }

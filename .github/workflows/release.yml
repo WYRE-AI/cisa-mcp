@@ -6,12 +6,22 @@ on:
   pull_request:
     branches: [main]
 
-# Thin caller for the release pipeline. Vendored from
-# WYRE-AI/reusable-workflows mcp-server-release.yml@85387ad9 (WYREAI-714) with
-# local hardening (refs/tags checkout, gated latest, registry/GHCR guards).
-# PR-time lint/test gating is also covered by test.yml.
+# Split callers (WYREAI-714 / reusable-workflows README): a caller's permissions
+# are a ceiling for every nested job. PR runs the verify-only reusable workflow
+# with read-only grants; push runs the vendored release workflow with write
+# grants. Do not merge these into one job — permissions cannot be conditional.
 jobs:
+  verify:
+    if: github.event_name == 'pull_request'
+    permissions:
+      contents: read
+      packages: read
+    uses: WYRE-AI/reusable-workflows/.github/workflows/mcp-server-verify.yml@85387ad9e5f2038d362ad95d00eb97e737b0f5f9
+    with:
+      node-version: '22'
+
   release:
+    if: github.event_name == 'push'
     permissions:
       actions: read # Security Scan: SARIF upload reads run metadata on a private repo
       contents: write
@@ -20,9 +30,10 @@ jobs:
       packages: write
       id-token: write
       security-events: write
+    # Vendored from WYRE-AI/reusable-workflows mcp-server-release.yml@85387ad9
+    # (WYREAI-714) with local hardening — see header in that file for the diff.
     uses: ./.github/workflows/mcp-server-release.yml
     with:
       server-name: cisa-mcp
       image-name: ghcr.io/wyre-ai/cisa-mcp
       fail-on-severity: HIGH,CRITICAL
-    secrets: inherit

@@ -225,9 +225,10 @@ describe('cisa_ics_advisory_get', () => {
     const body = parseToolJson<{
       advisoryId: string;
       title: string;
-      cves: unknown[];
+      cves: Array<{ cve?: string }>;
       sectors: string[];
       affected: Array<{ versions?: string[] }>;
+      remediations: Array<{ cve?: string; productIds?: string[]; details?: string }>;
     }>(result);
     expect(body.advisoryId).toBe('ICSA-24-191-01');
     expect(body.title).toMatch(/Delta Electronics/i);
@@ -235,6 +236,12 @@ describe('cisa_ics_advisory_get', () => {
     expect(body.sectors.some((s) => /Critical Manufacturing/i.test(s))).toBe(true);
     const versions = body.affected.flatMap((a) => a.versions ?? []);
     expect(versions.some((v) => v.includes('<=') || v.includes('2.1.0.10'))).toBe(true);
+    // Remediations keep CVE + product_ids so clients can scope a fix.
+    expect(body.remediations.length).toBeGreaterThan(0);
+    expect(body.remediations.every((r) => typeof r.cve === 'string' && r.cve.startsWith('CVE-'))).toBe(
+      true
+    );
+    expect(body.remediations.some((r) => (r.productIds ?? []).includes('CSAFPID-0001'))).toBe(true);
   });
 
   it('rejects invalid advisory ids', async () => {

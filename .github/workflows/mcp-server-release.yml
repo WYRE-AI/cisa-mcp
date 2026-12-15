@@ -1,7 +1,14 @@
 # LOCAL COPY of WYRE-AI/reusable-workflows mcp-server-release.yml@85387ad9
 # (WYREAI-714: persist-credentials:false, npm ci --ignore-scripts, push-only publish)
-# plus cisa-mcp fixes: refs/tags checkout, detect/recovery hardening, no unused
-# npm build secrets, gated latest promotion, GHCR/registry publish guards.
+# plus cisa-mcp local deltas vs upstream 85387ad9 (list for SEC C4 re-review):
+#   - detect/recovery hardening (no || true masking git tag; gh release view retries;
+#     fail closed on partial release)
+#   - docker/mcpb/mcp-registry checkout ref: ${{ github.sha }} (immutable release
+#     commit; not a movable v* tag) + persist-credentials: false
+#   - omit unused npm build secrets / NODE_AUTH_TOKEN / GITHUB_TOKEN build-args
+#   - gated :latest promotion via imagetools after confirming newest GitHub Release
+#   - anonymous GHCR imagetools inspect before registry publish (no visibility PUT)
+#   - exact-version MCP Registry lookups via /servers/{name}/versions/{version}
 # Revert to a fleet SHA pin once reusable-workflows lands the same set.
 #
 name: MCP Server Release (reusable)
@@ -563,8 +570,9 @@ jobs:
       - name: Checkout
         uses: actions/checkout@df4cb1c069e1874edd31b4311f1884172cec0e10  # v6.0.3
         with:
-          # Fully-qualified tag ref — never a bare name (branch/tag ambiguity).
-          ref: refs/tags/${{ needs.release.outputs.tag_name }}
+          # Immutable release commit (caller's github.sha). Avoids trusting a
+          # movable v* tag between the release job and later publish jobs.
+          ref: ${{ github.sha }}
           fetch-depth: 0
           persist-credentials: false
 
@@ -762,10 +770,10 @@ jobs:
       packages: read    # npm ci of @wyre-technology/* SDKs from GitHub Packages
 
     steps:
-      - name: Checkout release tag
+      - name: Checkout release commit
         uses: actions/checkout@df4cb1c069e1874edd31b4311f1884172cec0e10  # v6.0.3
         with:
-          ref: refs/tags/${{ needs.release.outputs.tag_name }}
+          ref: ${{ github.sha }}
           persist-credentials: false
 
       # Auto-detection rather than a caller input: 25 repos regressed at once
@@ -893,7 +901,7 @@ jobs:
       - name: Checkout (post-release HEAD)
         uses: actions/checkout@df4cb1c069e1874edd31b4311f1884172cec0e10  # v6.0.3
         with:
-          ref: refs/tags/${{ needs.release.outputs.tag_name }}
+          ref: ${{ github.sha }}
           persist-credentials: false
 
       # SUPPLY-CHAIN FIX (fast-follow to the concurrency PR on this file;
@@ -969,23 +977,13 @@ jobs:
       - name: Validate server.json
         run: ./mcp-publisher validate
 
-      - name: Ensure GHCR package is anonymously pullable
+      - name: Verify GHCR package is anonymously pullable
         env:
-          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           IMAGE_REF: ${{ inputs.image-name }}:v${{ needs.release.outputs.version }}
         run: |
-          # First release creates a private GHCR package by default. Make the
-          # package public (best-effort) then confirm an anonymous pull of the
-          # exact version that server.json will advertise.
-          OWNER_LOGIN="${GITHUB_REPOSITORY_OWNER,,}"
-          PKG_NAME="${IMAGE_NAME##*/}"
-          set +e
-          gh api -X PUT \
-            "/orgs/${GITHUB_REPOSITORY_OWNER}/packages/container/${PKG_NAME}/visibility" \
-            -f visibility=public >/dev/null 2>&1
-          # User-owned packages use a different path; ignore failure and fall
-          # through to the anonymous pull check either way.
-          set -e
+          # Do not mutate package visibility here (a packages:write token could
+          # silently flip private→public). Fail closed unless the exact version
+          # server.json will advertise is already anonymously pullable.
           docker logout ghcr.io >/dev/null 2>&1 || true
           if ! docker buildx imagetools inspect "$IMAGE_REF" >/dev/null 2>&1; then
             echo "::error::Anonymous pull of $IMAGE_REF failed. Make the GHCR package public before publishing server.json."
@@ -1002,20 +1000,32 @@ jobs:
         run: |
           REGISTRY_URL="https://registry.modelcontextprotocol.io/v0.1/servers"
           EXPECTED="io.github.WYRE-AI/${SERVER_NAME}"
+          # Exact-version detail endpoint — search is paginated and can miss
+          # this version when older records fill the first page.
+          ENCODED_NAME=$(printf '%s' "$EXPECTED" | jq -sRr @uri)
+          DETAIL_URL="${REGISTRY_URL}/${ENCODED_NAME}/versions/${VERSION}"
           already=false
           set +e
-          listing=$(curl -fsS "${REGISTRY_URL}?search=${EXPECTED}")
-          list_rc=$?
+          http_code=$(curl -sS -o /tmp/mcp-registry-detail.json -w "%{http_code}" "$DETAIL_URL")
+          curl_rc=$?
           set -e
-          if [ "$list_rc" -ne 0 ]; then
-            echo "::error::Registry lookup failed before publish (HTTP/curl exit $list_rc)"
-            exit "$list_rc"
+          if [ "$curl_rc" -ne 0 ]; then
+            echo "::error::Registry exact-version lookup failed before publish (curl exit $curl_rc)"
+            exit "$curl_rc"
           fi
-          if echo "$listing" | jq -e --arg n "$EXPECTED" --arg v "$VERSION" \
-              '.servers[]?.server | select(.name == $n and .version == $v)' >/dev/null; then
-            already=true
-            echo "::notice::$EXPECTED@$VERSION already listed — skipping publish"
-          fi
+          case "$http_code" in
+            200)
+              already=true
+              echo "::notice::$EXPECTED@$VERSION already listed — skipping publish"
+              ;;
+            404)
+              already=false
+              ;;
+            *)
+              echo "::error::Registry exact-version lookup returned HTTP $http_code before publish"
+              exit 1
+              ;;
+          esac
           if [ "$already" != true ]; then
             ./mcp-publisher publish
           fi
@@ -1026,23 +1036,28 @@ jobs:
         run: |
           REGISTRY_URL="https://registry.modelcontextprotocol.io/v0.1/servers"
           EXPECTED="io.github.WYRE-AI/${SERVER_NAME}"
+          ENCODED_NAME=$(printf '%s' "$EXPECTED" | jq -sRr @uri)
+          DETAIL_URL="${REGISTRY_URL}/${ENCODED_NAME}/versions/${VERSION}"
           found=false
           for delay in 5 10 20 30; do
             sleep "$delay"
             set +e
-            body=$(curl -fsS "${REGISTRY_URL}?search=${EXPECTED}")
+            http_code=$(curl -sS -o /tmp/mcp-registry-detail.json -w "%{http_code}" "$DETAIL_URL")
             curl_rc=$?
             set -e
             if [ "$curl_rc" -ne 0 ]; then
-              echo "::warning::Registry listing HTTP/curl failed (exit $curl_rc); retrying"
+              echo "::warning::Registry exact-version lookup failed (curl exit $curl_rc); retrying"
               continue
             fi
-            if echo "$body" | jq -e --arg n "$EXPECTED" --arg v "$VERSION" \
-                '.servers[]?.server | select(.name == $n and .version == $v)' >/dev/null; then
+            if [ "$http_code" = "200" ]; then
               found=true
-              echo "$body" | jq --arg n "$EXPECTED" --arg v "$VERSION" \
-                '[.servers[]?.server | select(.name == $n and .version == $v) | {name, version}]'
+              jq '{name: (.server.name // .name), version: (.server.version // .version)}' \
+                /tmp/mcp-registry-detail.json || cat /tmp/mcp-registry-detail.json
               break
+            fi
+            if [ "$http_code" != "404" ]; then
+              echo "::warning::Registry exact-version lookup returned HTTP $http_code; retrying"
+              continue
             fi
             echo "::warning::Registry listing does not yet include $EXPECTED@$VERSION; retrying"
           done
