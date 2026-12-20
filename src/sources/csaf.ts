@@ -16,6 +16,7 @@ export interface FlattenedIcsAdvisory {
   affected: Array<{
     vendor?: string;
     product?: string;
+    productId?: string;
     versions?: string[];
   }>;
   cves: Array<{
@@ -79,7 +80,7 @@ export function csafPathForAdvisoryId(advisoryId: string): string {
 
 function walkProducts(
   branch: unknown,
-  trail: { vendor?: string; product?: string },
+  trail: { vendor?: string; product?: string; productId?: string },
   out: FlattenedIcsAdvisory['affected']
 ): void {
   if (!branch || typeof branch !== 'object') return;
@@ -90,22 +91,31 @@ function walkProducts(
     product?: { name?: string; product_id?: string };
   };
   const next = { ...trail };
+  const productId = b.product?.product_id;
   if (b.category === 'vendor') next.vendor = b.name;
   if (b.category === 'product_name') next.product = b.name;
   if (
     (b.category === 'product_version' || b.category === 'product_version_range') &&
     next.product
   ) {
-    const existing = out.find((a) => a.vendor === next.vendor && a.product === next.product);
+    const existing = out.find(
+      (a) => a.vendor === next.vendor && a.product === next.product && a.productId === productId
+    );
     if (existing) {
       existing.versions = [...(existing.versions ?? []), String(b.name ?? '')];
+      existing.productId = productId;
     } else {
-      out.push({ vendor: next.vendor, product: next.product, versions: [String(b.name ?? '')] });
+      out.push({
+        vendor: next.vendor,
+        product: next.product,
+        productId,
+        versions: [String(b.name ?? '')],
+      });
     }
   }
   for (const child of b.branches ?? []) walkProducts(child, next, out);
   if (b.product?.name && next.product == null) {
-    out.push({ vendor: next.vendor, product: b.product.name });
+    out.push({ vendor: next.vendor, product: b.product.name, productId });
   }
 }
 
