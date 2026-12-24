@@ -1,0 +1,20 @@
+<?xml version="1.0" encoding="utf-8"?>
+<rss version="2.0">
+  <channel>
+    <title>ICS Advisories</title>
+    <link>https://www.cisa.gov/cybersecurity-advisories/ics-advisories</link>
+    <description>CISA ICS advisories</description>
+    <item>
+      <title>ICSA-24-191-01: Delta Electronics CNCSoft-G2</title>
+      <link>https://www.cisa.gov/news-events/ics-advisories/icsa-24-191-01</link>
+      <pubDate>Tue, 09 Jul 2024 12:00:00 +0000</pubDate>
+      <description><![CDATA[<p>Delta Electronics CNCSoft-G2 contains multiple vulnerabilities affecting industrial control systems.</p>]]></description>
+    </item>
+    <item>
+      <title>ICSMA-25-001-01: Example Medical Device</title>
+      <link>https://www.cisa.gov/news-events/ics-medical-advisories/icsma-25-001-01</link>
+      <pubDate>Wed, 01 Jan 2025 12:00:00 +0000</pubDate>
+      <description><![CDATA[<p>Example medical device advisory for fixture coverage.</p>]]></description>
+    </item>
+  </channel>
+</rss>
