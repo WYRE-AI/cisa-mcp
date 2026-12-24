@@ -165,6 +165,18 @@ async function downloadCatalog(url: string, etag?: string, lastModified?: string
   };
 }
 
+function isOlderCatalog(candidate: KevCatalog, current: KevIndex): boolean {
+  const candDate = candidate.dateReleased ? Date.parse(candidate.dateReleased) : Number.NaN;
+  const currDate = current.dateReleased ? Date.parse(current.dateReleased) : Number.NaN;
+  if (Number.isFinite(candDate) && Number.isFinite(currDate)) {
+    return candDate < currDate;
+  }
+  if (candidate.catalogVersion && current.catalogVersion) {
+    return candidate.catalogVersion < current.catalogVersion;
+  }
+  return false;
+}
+
 async function loadFromNetwork(preferConditional: boolean): Promise<void> {
   const urls = [KEV_PRIMARY_URL, KEV_MIRROR_URL];
   let lastError: unknown;
@@ -188,6 +200,15 @@ async function loadFromNetwork(preferConditional: boolean): Promise<void> {
         return;
       }
       if (!downloaded.catalog) throw new FetchError('Empty KEV catalog', undefined, 'http');
+      if (url === KEV_MIRROR_URL && index && isOlderCatalog(downloaded.catalog, index)) {
+        logger.warn('KEV mirror catalog is older than installed catalog; retaining newer catalog', {
+          mirrorVersion: downloaded.catalog.catalogVersion,
+          mirrorDateReleased: downloaded.catalog.dateReleased,
+          currentVersion: index.catalogVersion,
+          currentDateReleased: index.dateReleased,
+        });
+        throw new FetchError('KEV mirror catalog is older than installed catalog', undefined, 'http');
+      }
       index = buildIndex(downloaded.catalog, {
         catalogVersion: downloaded.catalog.catalogVersion,
         dateReleased: downloaded.catalog.dateReleased,

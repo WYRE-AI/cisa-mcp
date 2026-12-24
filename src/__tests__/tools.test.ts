@@ -244,7 +244,12 @@ describe('cisa_ics_advisory_get', () => {
       true
     );
     expect(
-      body.remediations.every((r) => (r.productIds ?? []).every((id) => affectedProductIds.has(id)))
+      body.remediations.every(
+        (r) =>
+          Array.isArray(r.productIds) &&
+          r.productIds.length > 0 &&
+          r.productIds.every((id) => affectedProductIds.has(id))
+      )
     ).toBe(true);
   });
 
